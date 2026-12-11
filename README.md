@@ -64,13 +64,16 @@ Open <http://localhost:3000/?lang=both> in another window to see the projector v
 Run the test suite, which needs no keys and no network:
 
 ```bash
-node scripts/test-pipeline.js
+npm test          # assertions; also runs on every push via GitHub Actions
+npm run demo      # the same checks, printed in a readable walkthrough
 ```
 
 It checks that Arabic spelling variants collapse to one form, that real
 quotations are recognised, that ordinary sermon prose is *not* mistaken for
 scripture, and that script alignment survives a speaker ad-libbing and skipping
-ahead.
+ahead. It also checks that a hung translation provider times out and hands
+over to the next one, that a garbled model reply never reaches the screen, and
+that glossary terms only replace whole words.
 
 ## Then add the services
 
@@ -94,7 +97,10 @@ publishes rankings that place them lower. Record ten minutes of your actual
 imam and compare `ar`, `ar-MA`, and a second vendor before committing. Accent,
 room, and microphone matter more than vendor marketing.
 
-**Change `OPERATOR_PASSWORD`** before this touches a network.
+**Change `OPERATOR_PASSWORD`** before this touches a network. On Render (or
+with `NODE_ENV=production`) the server refuses to start without one. The
+password is sent in a header or the first websocket message, never in a URL,
+and ten wrong guesses lock that address out for 15 minutes.
 
 ---
 
@@ -253,8 +259,11 @@ For a weekly khutbah that's manageable: open the console ten minutes early,
 wait out the wake, and the websocket traffic keeps it up for the rest of the
 hour. The paid tier at $7/month removes the sleep entirely.
 
-It also has no persistent disk, so a khutbah you prepare in the console is
-lost on restart. Paste it in on the day, or pay for the disk.
+It also has no persistent disk, so the server forgets a prepared khutbah
+whenever it restarts or sleeps. The console keeps its own copy in the
+browser, including your edits, and sends it back automatically when it finds
+the server empty — so prepare it on the laptop you'll use on Friday. (The
+paid tier with a disk avoids relying on that.)
 
 ### Afterwards
 
@@ -288,9 +297,15 @@ matters most, so it's handled by matching rather than transcription.
 a monolingual Arabic model will drop the French. Deepgram has a multilingual
 mode; test it against your recording before relying on it.
 
-**Network loss.** You go dark. Keep a phone hotspot ready. To run fully
+**Network loss.** Short drops recover on their own: the console reconnects
+to the server and resumes sending audio, the server reconnects to Deepgram
+and replays up to ten seconds of audio it held during the gap. A long outage
+still means you go dark. Keep a phone hotspot ready. To run fully
 offline, replace `lib/asr.js` with a local `faster-whisper` server — the
 interface is small, roughly "call `onTranscript` with `{text, isFinal}`."
+
+**One console at a time.** Only one console sends audio. If a second one
+presses Start, the first is told it has been taken over and stops.
 
 **Cost.** Streaming bills per minute of audio including silence. Press **Stop**
 when the khutbah ends.
@@ -314,9 +329,11 @@ mixer → browser (control) → ws → server ─┬→ Deepgram        Arabic s
 | `lib/asr.js` | Deepgram streaming, plus the mock engine |
 | `lib/translate.js` | Claude / DeepL / Google, both targets, glossary |
 | `lib/aligner.js` | Script position tracking |
+| `lib/similarity.js` | Word-overlap scoring shared by the two matchers |
 | `public/index.html` | The display |
 | `public/control.html` | The operator console |
-| `scripts/test-pipeline.js` | Verse matching and alignment tests |
+| `test/pipeline.test.js` | The test suite (`npm test`) |
+| `scripts/test-pipeline.js` | Readable walkthrough of the same checks (`npm run demo`) |
 | `scripts/make-icons.js` | Draws the home-screen icons |
 | `public/manifest.json` | Home-screen name, icon and colours |
 | `public/sw.js` | Offline shell and reconnect behaviour |

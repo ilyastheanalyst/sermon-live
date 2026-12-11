@@ -6,7 +6,7 @@
  * The second is the important one. A false positive puts the wrong verse of
  * the Qur'an on a screen in front of a congregation.
  *
- * Run:  node scripts/test-pipeline.js
+ * Run:  npm run demo   (the assertions live in test/; run them with npm test)
  */
 
 import { readFile } from 'node:fs/promises';
@@ -73,8 +73,7 @@ console.log(`  split into ${sources.length} display lines`);
 sources.forEach((s, i) => console.log(`   ${String(i + 1).padStart(2)}  ${s}`));
 
 const aligner = new ScriptAligner(
-  sources.map((source, i) => ({ source, fr: `[FR ${i + 1}]`, en: `[EN ${i + 1}]` })),
-  { sourceLang: 'ar' }
+  sources.map((source, i) => ({ source, fr: `[FR ${i + 1}]`, en: `[EN ${i + 1}]` }))
 );
 
 const spoken = [
