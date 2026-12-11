@@ -213,33 +213,92 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  let password = '', socket = null, recorder = null, audioCtx = null, meterRaf = null;
 
-  $('signin').onclick = () => { password = $('pw').value; openSocket(); };
+  let password = '';
+  let socket = null;
+  let authed = false;          // this page has signed in at least once
+  let retry = 0;
+  let audio = null;            // { stream, ctx, node, source } while streaming
+  let meterRaf = null;
+  let deviceId = '';
+
+  const SCRIPT_BACKUP = 'sl-script-backup';
+
+  /* ---------------------------------------------------------------- *
+   * Connection. The password goes in the first message, never the URL,
+   * so it stays out of server and proxy logs. If the connection drops,
+   * the console reconnects by itself and, if it was sending audio,
+   * picks the audio back up.
+   * ---------------------------------------------------------------- */
+
+  const sendJson = (p) => { if (socket?.readyState === 1) socket.send(JSON.stringify(p)); };
+
+  $('signin').onclick = () => {
+    password = $('pw').value;
+    $('gate-error').textContent = '';
+    openSocket();
+  };
   $('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('signin').click(); });
+
+  function setConn(on, text) {
+    $('d-conn').className = on ? 'dot on' : 'dot';
+    $('s-conn').textContent = text;
+  }
 
   function openSocket() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    socket = new WebSocket(`${proto}://${location.host}/ws/control?password=${encodeURIComponent(password)}`);
+    const ws = new WebSocket(`${proto}://${location.host}/ws/control`);
+    socket = ws;
 
-    socket.onopen = () => {
+    ws.onopen = () => ws.send(JSON.stringify({ action: 'auth', password }));
+
+    ws.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+      if (msg.type === 'auth') return onAuth(msg);
+      handle(msg);
+    };
+
+    ws.onclose = () => {
+      if (ws !== socket) return;
+      if (!authed) return; // a failed sign-in; onAuth has said why
+      setConn(false, 'Reconnecting…');
+      retry = Math.min(retry + 1, 5);
+      setTimeout(openSocket, 500 * 2 ** retry);
+    };
+    ws.onerror = () => ws.close();
+  }
+
+  function onAuth(msg) {
+    if (!msg.ok) {
+      $('gate-error').textContent = msg.locked
+        ? 'Too many wrong passwords. Try again in 15 minutes.'
+        : 'That password was not accepted.';
+      if (authed) {
+        // The password stopped working (changed on the server): back to the gate.
+        authed = false;
+        stopAudio();
+        $('app').hidden = true;
+        $('gate').hidden = false;
+      }
+      return;
+    }
+
+    retry = 0;
+    setConn(true, 'Connected');
+
+    if (!authed) {
+      authed = true;
       $('gate').hidden = true;
       $('app').hidden = false;
-      $('d-conn').className = 'dot on';
-      $('s-conn').textContent = 'Connected';
       $('url-both').value = `${location.origin}/?lang=both`;
       $('url-phone').value = `${location.origin}/`;
       listMics();
       loadScript();
-    };
+      return;
+    }
 
-    socket.onclose = () => {
-      $('d-conn').className = 'dot';
-      $('s-conn').textContent = 'Offline';
-      if (!$('app').hidden === false) $('gate-error').textContent = 'That password was not accepted.';
-    };
-
-    socket.onmessage = (e) => handle(JSON.parse(e.data));
+    // Reconnected. If this console was the audio source, claim it again.
+    if (audio) sendJson({ action: 'resume-audio' });
   }
 
   function handle(msg) {
@@ -249,11 +308,22 @@
           `speech: ${msg.engine} · translation: ${msg.translator} · ${msg.verseCount} verses · ${msg.segmentCount} script lines`;
         $('start').disabled = msg.running;
         $('stop').disabled = !msg.running;
+        if (!msg.running && audio) stopAudio();
         if (msg.translation) showHealth({ ...msg.translation, providers: msg.providers });
         break;
       case 'engine':
         $('d-eng').className = 'dot ' + (msg.state === 'listening' ? 'on' : 'bad');
-        $('s-eng').textContent = msg.state === 'listening' ? `Listening (${msg.engine})` : msg.state;
+        $('s-eng').textContent =
+          msg.state === 'listening' ? `Listening (${msg.engine})`
+          : msg.state === 'reconnecting' ? `Speech service reconnecting (try ${msg.attempt})`
+          : msg.message || msg.state;
+        break;
+      case 'audio-released':
+        stopAudio();
+        $('meter-note').textContent = msg.reason || 'This console is no longer sending audio.';
+        break;
+      case 'audio-resumed':
+        $('meter-note').textContent = 'Reconnected — audio is flowing again.';
         break;
       case 'health': showHealth(msg); break;
       case 'partial': $('partial').textContent = msg.text; break;
@@ -290,7 +360,8 @@
       : line.origin === 'script' ? 'script'
       : line.origin === 'live-fallback' ? 'fallback' : '';
 
-    const tag = line.origin === 'verse' ? `Qur'an ${line.ref} · matched ${line.score}`
+    const tag = line.origin === 'verse'
+        ? `Qur'an ${line.ref} · ${line.partial ? 'partial quote' : 'matched'} ${line.score}`
       : line.origin === 'script' ? `script line · ${line.score}`
       : line.origin === 'live-fallback' ? `off script · best ${line.score}`
       : line.origin === 'manual' ? 'manual'
@@ -311,17 +382,63 @@
     while (feed.children.length > 40) feed.lastChild.remove();
   }
 
+  /* ---------------------------------------------------------------- *
+   * Audio. Sent as raw 16-bit PCM at 16 kHz rather than WebM: raw PCM
+   * has no header, so the server can reconnect to the speech service,
+   * or this page can reconnect to the server, mid-stream.
+   * ---------------------------------------------------------------- */
+
+  const SAMPLE_RATE = 16000;
+
+  // Runs on the audio thread: downsample to 16 kHz, convert to 16-bit
+  // integers, and post roughly 100 ms at a time.
+  const WORKLET = `
+    class PcmSender extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.ratio = sampleRate / ${SAMPLE_RATE};
+        this.pos = 0;
+        this.out = new Int16Array(${SAMPLE_RATE / 10});
+        this.n = 0;
+      }
+      process(inputs) {
+        const input = inputs[0] && inputs[0][0];
+        if (!input) return true;
+        while (this.pos < input.length) {
+          const s = Math.max(-1, Math.min(1, input[Math.floor(this.pos)]));
+          this.out[this.n++] = s < 0 ? s * 0x8000 : s * 0x7fff;
+          if (this.n === this.out.length) {
+            this.port.postMessage(this.out.buffer.slice(0));
+            this.n = 0;
+          }
+          this.pos += this.ratio;
+        }
+        this.pos -= input.length;
+        return true;
+      }
+    }
+    registerProcessor('pcm-sender', PcmSender);
+  `;
+
   async function listMics() {
     try { await navigator.mediaDevices.getUserMedia({ audio: true }); }
     catch { $('meter-note').textContent = 'Microphone access was blocked. Allow it and reload.'; return; }
 
     const devices = await navigator.mediaDevices.enumerateDevices();
-    $('mic').innerHTML = devices.filter((d) => d.kind === 'audioinput')
-      .map((d, i) => `<option value="${d.deviceId}">${d.label || `Input ${i + 1}`}</option>`).join('');
+    const select = $('mic');
+    select.replaceChildren();
+    devices.filter((d) => d.kind === 'audioinput').forEach((d, i) => {
+      const opt = document.createElement('option');
+      opt.value = d.deviceId;
+      opt.textContent = d.label || `Input ${i + 1}`;
+      select.appendChild(opt);
+    });
   }
 
   async function startAudio() {
-    const deviceId = $('mic').value;
+    stopAudio();
+    deviceId = $('mic').value;
+
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         deviceId: deviceId ? { exact: deviceId } : undefined,
@@ -332,10 +449,19 @@
       },
     });
 
-    audioCtx = new AudioContext();
-    const analyser = audioCtx.createAnalyser();
+    const ctx = new AudioContext();
+    const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
+    await ctx.audioWorklet.addModule(url);
+    URL.revokeObjectURL(url);
+
+    const source = ctx.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(ctx, 'pcm-sender');
+    node.port.onmessage = (e) => { if (socket?.readyState === 1) socket.send(e.data); };
+    source.connect(node);
+
+    const analyser = ctx.createAnalyser();
     analyser.fftSize = 512;
-    audioCtx.createMediaStreamSource(stream).connect(analyser);
+    source.connect(analyser);
     const buf = new Uint8Array(analyser.frequencyBinCount);
 
     const tick = () => {
@@ -347,39 +473,80 @@
     };
     tick();
 
-    recorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' });
-    recorder.ondataavailable = (e) => {
-      if (e.data.size > 0 && socket?.readyState === 1) socket.send(e.data);
-    };
-    recorder.start(250);
+    audio = { stream, ctx, node, source };
+    $('meter-note').textContent = 'Sending audio.';
   }
 
   function stopAudio() {
-    if (recorder) { recorder.stream.getTracks().forEach((t) => t.stop()); recorder.stop(); recorder = null; }
-    if (audioCtx) { audioCtx.close(); audioCtx = null; }
+    if (audio) {
+      audio.node.port.onmessage = null;
+      audio.source.disconnect();
+      audio.stream.getTracks().forEach((t) => t.stop());
+      audio.ctx.close();
+      audio = null;
+    }
     cancelAnimationFrame(meterRaf);
     $('meter-fill').style.width = '0%';
   }
 
   $('start').onclick = async () => {
-    socket.send(JSON.stringify({ action: 'start', mode: $('mode').value, dialect: $('dialect').value }));
+    sendJson({ action: 'start', mode: $('mode').value, dialect: $('dialect').value });
     try { await startAudio(); }
     catch (e) { $('meter-note').textContent = `Could not open that input: ${e.message}`; }
   };
-  $('stop').onclick = () => { socket.send(JSON.stringify({ action: 'stop' })); stopAudio(); };
-  $('clear').onclick = () => socket.send(JSON.stringify({ action: 'clear' }));
+  $('stop').onclick = () => { sendJson({ action: 'stop' }); stopAudio(); };
+  $('clear').onclick = () => sendJson({ action: 'clear' });
   $('open-both').onclick = () => window.open('/?lang=both', '_blank');
 
   $('push').onclick = () => {
     const fr = $('m-fr').value.trim(), en = $('m-en').value.trim();
     if (!fr && !en) return;
-    socket.send(JSON.stringify({ action: 'push', fr, en }));
+    sendJson({ action: 'push', fr, en });
     $('m-fr').value = ''; $('m-en').value = '';
   };
 
+  /* ---------------------------------------------------------------- *
+   * Prepared script. A copy is kept in this browser, because a host
+   * without a persistent disk (Render's free tier) forgets the script
+   * whenever it restarts. If the server comes back empty, the copy is
+   * sent back up, reviewed edits included.
+   * ---------------------------------------------------------------- */
+
+  const api = (url, init = {}) => fetch(url, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', 'x-operator-password': password, ...(init.headers || {}) },
+  });
+
+  let segmentsCache = [];
+
+  function backup(segments) {
+    segmentsCache = segments;
+    try { localStorage.setItem(SCRIPT_BACKUP, JSON.stringify({ segments, savedAt: Date.now() })); }
+    catch { /* storage full or blocked: the server copy still exists */ }
+  }
+
+  function readBackup() {
+    try { return JSON.parse(localStorage.getItem(SCRIPT_BACKUP)); } catch { return null; }
+  }
+
   async function loadScript() {
-    const res = await fetch('/api/script');
-    renderSegments((await res.json()).segments || []);
+    const res = await api('/api/script');
+    if (!res.ok) return;
+    let segments = (await res.json()).segments || [];
+
+    const saved = readBackup();
+    if (segments.length === 0 && saved?.segments?.length) {
+      const put = await api('/api/script', { method: 'PUT', body: JSON.stringify({ segments: saved.segments }) });
+      if (put.ok) {
+        segments = (await put.json()).segments;
+        const when = new Date(saved.savedAt).toLocaleString();
+        $('prepare-note').textContent =
+          `The server had restarted and lost the script — restored this browser's copy from ${when}.`;
+      }
+    }
+
+    if (segments.length) backup(segments);
+    renderSegments(segments);
   }
 
   $('prepare').onclick = async () => {
@@ -389,20 +556,21 @@
     $('prepare').disabled = true;
     $('prepare-note').textContent = 'Translating…';
 
-    const res = await fetch('/api/script', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-operator-password': password },
-      body: JSON.stringify({ text }),
-    });
-    const data = await res.json();
-    $('prepare').disabled = false;
+    try {
+      const res = await api('/api/script', { method: 'POST', body: JSON.stringify({ text }) });
+      const data = await res.json();
+      if (!res.ok) { $('prepare-note').textContent = data.error; return; }
 
-    if (!res.ok) { $('prepare-note').textContent = data.error; return; }
-
-    const verses = data.segments.filter((s) => s.isVerse).length;
-    $('prepare-note').textContent =
-      `${data.segments.length} lines · ${verses} from the verse library`;
-    renderSegments(data.segments);
+      const verses = data.segments.filter((s) => s.isVerse).length;
+      $('prepare-note').textContent =
+        `${data.segments.length} lines · ${verses} from the verse library`;
+      backup(data.segments);
+      renderSegments(data.segments);
+    } catch (e) {
+      $('prepare-note').textContent = `Could not reach the server: ${e.message}`;
+    } finally {
+      $('prepare').disabled = false;
+    }
   };
 
   function renderSegments(segments) {
@@ -419,7 +587,7 @@
 
       row.querySelector('.n').textContent = String(i + 1).padStart(2, '0');
       row.querySelector('.n').title = 'Jump the tracker to this line';
-      row.querySelector('.n').onclick = () => socket.send(JSON.stringify({ action: 'seek', index: i }));
+      row.querySelector('.n').onclick = () => sendJson({ action: 'seek', index: i });
       row.querySelector('.src').textContent = seg.source;
 
       for (const lang of ['fr', 'en']) {
@@ -445,11 +613,12 @@
   }
 
   async function saveSegment(index, lang, value) {
-    await fetch(`/api/script/${index}`, {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json', 'x-operator-password': password },
-      body: JSON.stringify({ [lang]: value }),
-    });
+    if (segmentsCache[index]) {
+      segmentsCache[index][lang] = value;
+      backup(segmentsCache);
+    }
+    const res = await api(`/api/script/${index}`, { method: 'PUT', body: JSON.stringify({ [lang]: value }) });
+    if (!res.ok) $('prepare-note').textContent = `Line ${index + 1} was not saved on the server.`;
   }
 
   function markCurrent(index) {
