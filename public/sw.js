@@ -11,7 +11,7 @@
  * had this installed for months still picks up changes on next open.
  */
 
-const VERSION = 'v4';
+const VERSION = 'v5';
 const SHELL = `shell-${VERSION}`;
 const FONTS = `fonts-${VERSION}`;
 
