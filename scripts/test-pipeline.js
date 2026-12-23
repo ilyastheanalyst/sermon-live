@@ -10,13 +10,21 @@
  */
 
 import { readFile } from 'node:fs/promises';
-import { VerseMatcher, normalizeArabic, segmentArabic } from '../lib/arabic.js';
+import { normalizeArabic, segmentArabic } from '../lib/arabic.js';
+import { QuranMatcher } from '../lib/quran.js';
 import { ScriptAligner } from '../lib/aligner.js';
 
-const verses = JSON.parse(await readFile(new URL('../config/verses.json', import.meta.url)));
-const matcher = new VerseMatcher(verses);
+const matcher = new QuranMatcher(
+  JSON.parse(await readFile(new URL('../config/quran.json', import.meta.url))),
+  JSON.parse(await readFile(new URL('../config/excerpts.json', import.meta.url))),
+);
 
-console.log(`verse library: ${matcher.size} entries\n`);
+const verseIn = (text) => {
+  const p = matcher.analyse(text).pieces.find((x) => x.type === 'verse');
+  return p ? { ...p.verses[0], score: p.score } : null;
+};
+
+console.log(`Qur'an: ${matcher.size} verses\n`);
 
 console.log('--- normalisation ---');
 const variants = [
@@ -38,10 +46,10 @@ const quotes = [
 
 let hits = 0;
 for (const [text, label] of quotes) {
-  const m = matcher.match(text);
-  if (m) { hits += 1; console.log(`  ✓ ${m.verse.ref.padEnd(8)} ${m.score.toFixed(2)}  ${label}`);
-           console.log(`      FR  ${m.verse.fr.slice(0, 68)}…`);
-           console.log(`      EN  ${m.verse.en.slice(0, 68)}…`); }
+  const m = verseIn(text);
+  if (m) { hits += 1; console.log(`  ✓ ${m.ref.padEnd(8)} ${m.score.toFixed(2)}  ${label}`);
+           console.log(`      FR  ${m.fr.slice(0, 68)}…`);
+           console.log(`      EN  ${m.en.slice(0, 68)}…`); }
   else console.log(`  ✗ MISSED  ${label}`);
 }
 
@@ -56,8 +64,8 @@ const ordinary = [
 
 let falsePositives = 0;
 for (const [text, label] of ordinary) {
-  const m = matcher.match(text);
-  if (m) { falsePositives += 1; console.log(`  ✗ FALSE POSITIVE -> ${m.verse.ref} (${m.score.toFixed(2)})  ${label}`); }
+  const m = verseIn(text);
+  if (m) { falsePositives += 1; console.log(`  ✗ FALSE POSITIVE -> ${m.ref} (${m.score.toFixed(2)})  ${label}`); }
   else console.log(`  ✓ passed through to translation  ${label}`);
 }
 

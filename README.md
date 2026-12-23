@@ -38,11 +38,15 @@ So the pipeline checks for scripture **before** it reaches any translator:
    this week.
 3. **Otherwise** → live machine translation into both languages.
 
-Verses live in `config/verses.json`. Eight commonly quoted passages ship with
-it; add more with `scripts/fetch-verses.js` (below). Matching is deliberately
-strict — a false positive would put the wrong verse on a screen in front of the
-congregation, which is much worse than missing one and translating a normal
-sentence.
+The whole Qur'an (6,236 verses) ships in `config/quran.json` and is read from
+disk at startup, so nothing is fetched during the sermon. A verse is found
+inside a longer sentence too: the introduction and the explanation around it are
+translated, the verse is not.
+
+The audience can't check the Arabic, so the app never guesses. Many verses share
+an opening ("O you who have believed, fear Allah" begins several). When the words
+fit more than one, it waits up to four seconds for more. If none come, it
+translates the words without claiming a verse, and the console says so.
 
 ---
 
@@ -113,7 +117,8 @@ and ten wrong guesses lock that address out for 15 minutes.
 2. Open the console, select that input, and watch the level meter while someone
    speaks. If it isn't moving, nothing downstream matters.
 3. Choose the mode and press **Start**.
-4. Put `/?lang=both` on the projector. Share the plain address for phones —
+4. Put `/?lang=both` on the projector: two columns, or two rows with the
+   button at the bottom (or `/?lang=both&view=rows`). Share the plain address for phones —
    each person picks French or English and their own text size, remembered on
    their device.
 
@@ -129,42 +134,34 @@ fallback.
 2. Press **Split and translate**. Quotations are filled from the verse library
    and marked with a badge; everything else is machine translated once, now.
 3. **Read it and fix what's wrong.** This review is the whole reason script
-   mode exists. Verse lines are locked — to change one, edit
-   `config/verses.json`.
+   mode exists. Verse lines are locked.
 4. Friday, choose "Follow the prepared khutbah" and start.
 
 If the tracker loses him, click a line number to jump it. It recovers by itself
 after a few seconds, but the manual jump is faster.
 
-## Growing the verse library
+## The Qur'an text
 
-```bash
-node scripts/fetch-verses.js 2:153 65:2-3 103:1-3
-node scripts/fetch-verses.js --surah 103
-```
+`node scripts/build-quran.js` downloads the text again and rebuilds
+`config/quran.json`. You only need it to refresh the file. The Arabic is in modern
+spelling on purpose: speech recognition doesn't write Uthmani spelling.
 
-Pulls Uthmani Arabic plus the Hamidullah and Saheeh International translations,
-merges into `config/verses.json`, and de-duplicates by reference. Run it ahead
-of time — the library is read from disk at startup, so nothing external is
-touched during the sermon.
-
-Worth loading: whatever your imam quotes most, and the standard khutbah
-openings. The bigger the library, the less scripture falls through to machine
-translation.
+When only part of a long verse is quoted, the whole verse is shown. For parts
+that are quoted often, add an entry to `config/excerpts.json` with the matching
+part of the established translations, and only that part is shown.
 
 ## Tuning
 
 | File | What it does |
 | --- | --- |
-| `config/verses.json` | Scripture and its established translations |
+| `config/quran.json` | The Qur'an with its established translations |
+| `config/excerpts.json` | Often-quoted parts of long verses |
 | `config/vocabulary.json` | Terms fed to the recogniser as context — scholars' names, formulaic phrases, transliterations. Cap 100. |
 | `config/glossary.json` | Per-language find-and-replace after translation, for when the output is correct but conventionally wrong |
 
 All three load at startup; restart after editing.
 
-Thresholds, if you need them: `VerseMatcher` in `lib/arabic.js` defaults to
-`0.62` — raise it if scripture is being detected in ordinary speech, which is
-the failure that matters. `ScriptAligner` in `lib/aligner.js` defaults to
+The verse matching limits are at the top of `lib/quran.js`. `ScriptAligner` in `lib/aligner.js` defaults to
 `0.42` — lower it if the app keeps falling back to live translation while he is
 clearly reading.
 ---
@@ -325,19 +322,20 @@ mixer → browser (control) → ws → server ─┬→ Deepgram        Arabic s
 | File | Role |
 | --- | --- |
 | `server.js` | Session state, websockets, the routing decision above |
-| `lib/arabic.js` | Arabic normalisation, verse matching, segmentation |
+| `lib/quran.js` | Finds Qur'anic quotations in speech |
+| `lib/arabic.js` | Arabic normalisation, segmentation |
 | `lib/asr.js` | Deepgram streaming, plus the mock engine |
 | `lib/translate.js` | Claude / DeepL / Google, both targets, glossary |
 | `lib/aligner.js` | Script position tracking |
-| `lib/similarity.js` | Word-overlap scoring shared by the two matchers |
+| `lib/similarity.js` | Word-overlap scoring for script tracking |
 | `public/index.html` | The display |
 | `public/control.html` | The operator console |
-| `test/pipeline.test.js` | The test suite (`npm test`) |
+| `test/` | The test suite (`npm test`) |
 | `scripts/test-pipeline.js` | Readable walkthrough of the same checks (`npm run demo`) |
 | `scripts/make-icons.js` | Draws the home-screen icons |
 | `public/manifest.json` | Home-screen name, icon and colours |
 | `public/sw.js` | Offline shell and reconnect behaviour |
-| `scripts/fetch-verses.js` | Grow the verse library |
+| `scripts/build-quran.js` | Rebuilds `config/quran.json` |
 
 ## On a real network
 

@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url';
 
 import { translateMulti, loadGlossary, providerName, translationState, configuredProviders } from './lib/translate.js';
 import { ScriptAligner } from './lib/aligner.js';
-import { VerseMatcher, segmentArabic } from './lib/arabic.js';
+import { segmentArabic } from './lib/arabic.js';
+import { QuranMatcher } from './lib/quran.js';
 import { createAsrSession, asrEngineName } from './lib/asr.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -47,6 +48,10 @@ const PASSWORD_DIGEST = digest(OPERATOR_PASSWORD);
 // says nothing about how much of a guess was right.
 const passwordMatches = (given) => timingSafeEqual(digest(given), PASSWORD_DIGEST);
 
+if (deployed && OPERATOR_PASSWORD.length < 12) {
+  console.warn('[auth] OPERATOR_PASSWORD is short. Use at least 12 characters on a public address.');
+}
+
 // Guessing limit, per client address: 10 wrong passwords locks that address
 // out for 15 minutes.
 const MAX_FAILURES = 10;
@@ -54,10 +59,16 @@ const LOCKOUT_MS = 15 * 60 * 1000;
 const failures = new Map(); // ip -> { count, until }
 
 function clientIp(req) {
-  // Render (and most hosts) sit behind a proxy that sets this header.
-  const forwarded = req.headers['x-forwarded-for'];
-  if (forwarded) return String(forwarded).split(',')[0].trim();
-  return req.socket.remoteAddress || 'unknown';
+  // X-Forwarded-For is no use here: proxies append to it, so its first entry
+  // is whatever the caller typed, and a guesser could look like a new person
+  // every time. Cloudflare, which fronts Render and cloudflared tunnels, sets
+  // CF-Connecting-IP itself. Believe it only when the request can have come
+  // through there, never from a machine connecting directly.
+  const peer = req.socket.remoteAddress || 'unknown';
+  const local = /^(::1|(::ffff:)?127\.)/.test(peer);
+  const viaCloudflare = req.headers['cf-connecting-ip'];
+  if (viaCloudflare && (process.env.RENDER || local)) return String(viaCloudflare).trim();
+  return peer;
 }
 
 function lockedOut(ip) {
@@ -117,10 +128,15 @@ async function readJson(file, fallback) {
 
 const keyterms = await readJson(path.join(CONFIG, 'vocabulary.json'), []);
 loadGlossary(await readJson(path.join(CONFIG, 'glossary.json'), { fr: [], en: [] }));
-const verses = await readJson(path.join(CONFIG, 'verses.json'), []);
 const savedScript = await readJson(SCRIPT_PATH, { segments: [] });
 
-const verseMatcher = new VerseMatcher(verses);
+// Without the Qur'an every quotation would be machine translated, silently.
+const quran = await readJson(path.join(CONFIG, 'quran.json'), []);
+if (quran.length !== 6236) {
+  console.error('\n  config/quran.json is missing or incomplete. Run: node scripts/build-quran.js\n');
+  process.exit(1);
+}
+const matcher = new QuranMatcher(quran, await readJson(path.join(CONFIG, 'excerpts.json'), []));
 
 async function saveScript() {
   await mkdir(CONFIG, { recursive: true });
@@ -141,6 +157,8 @@ const session = {
   audioOwner: null,   // the one operator socket whose audio is forwarded
   segments: savedScript.segments || [],
   history: [],
+  held: '',           // words that could still become one of several verses
+  quran: null,        // where the last quotation stopped
   recentSource: [],   // last few Arabic lines, given to the translator as context
   stats: { lines: 0, verses: 0, matched: 0, fallback: 0 },
 };
@@ -187,7 +205,7 @@ function status() {
     dialect: session.dialect,
     engine: asrEngineName(),
     translator: providerName(),
-    verseCount: verseMatcher.size,
+    verseCount: matcher.size,
     providers: configuredProviders(),
     translation: translationState(),
     segmentCount: session.segments.length,
@@ -204,33 +222,62 @@ function status() {
  *   3. Otherwise         -> live machine translation into both languages
  * ------------------------------------------------------------------ */
 
-async function handleUtterance(text, generation) {
+async function handleUtterance(incoming, generation, final) {
   // Every await below is followed by this check: a line translated for a
   // session that has since been stopped must not appear on the new one.
   const stale = () => generation !== session.generation;
 
-  // 1. Scripture
-  const verse = verseMatcher.match(text);
-  if (verse) {
-    session.stats.verses += 1;
-    rememberSource(text);
-    emitLine({
-      id: (lineId += 1),
-      ar: verse.verse.ar,
-      fr: verse.verse.fr,
-      en: verse.verse.en,
-      ref: verse.verse.ref,
-      origin: 'verse',
-      partial: verse.partial,
-      score: Number(verse.score.toFixed(2)),
-    });
-    return;
+  clearTimeout(heldTimer);
+  const text = [session.held, incoming].filter(Boolean).join(' ');
+  session.held = '';
+  if (!text) return;
+
+  // 1. Scripture. One utterance can hold an introduction, a verse and the
+  // start of the explanation; each part is shown on its own, in order.
+  const { pieces, hold, last } = matcher.analyse(text, { final: final || !session.running, last: session.quran });
+  session.quran = last;
+  if (hold) {
+    // Fits several verses so far. Give the speaker a moment to finish.
+    session.held = hold;
+    heldTimer = setTimeout(() => enqueue('', true), HOLD_MS);
   }
 
+  for (const piece of pieces) {
+    if (piece.type === 'verse') showVerses(piece);
+    else await showSpeech(piece, stale);
+    if (stale()) return;
+  }
+}
+
+const HOLD_MS = 4000;
+let heldTimer = null;
+
+function showVerses(piece) {
+  rememberSource(piece.text);
+  for (const v of piece.verses) {
+    session.stats.verses += 1;
+    emitLine({
+      id: (lineId += 1),
+      ar: v.ar,
+      fr: v.fr,
+      en: v.en,
+      ref: v.ref,
+      origin: 'verse',
+      partial: v.partial,
+      score: Number(piece.score.toFixed(2)),
+    });
+  }
+  // Keep the script position moving through quotations too.
+  if (session.mode === 'script' && session.aligner?.match(piece.text).matched) {
+    toOperators({ type: 'pointer', index: session.aligner.lastEmitted, progress: session.aligner.progress });
+  }
+}
+
+async function showSpeech({ text, uncertain }, stale) {
   // 2. Prepared script
+  let score;
   if (session.mode === 'script' && session.aligner) {
     const result = session.aligner.match(text);
-
     if (result.matched && result.duplicate) return;
 
     if (result.matched) {
@@ -241,28 +288,15 @@ async function handleUtterance(text, generation) {
         ar: result.segment.source,
         fr: result.segment.fr,
         en: result.segment.en,
-        origin: 'script',
+        ref: result.segment.ref,
+        origin: result.segment.isVerse ? 'verse' : 'script',
         score: Number(result.score.toFixed(2)),
       });
       toOperators({ type: 'pointer', index: result.index, progress: session.aligner.progress });
       return;
     }
-
     session.stats.fallback += 1;
-    const context = [...session.recentSource];
-    rememberSource(text);
-    const [live] = await translateMulti([text], 'ar', { context });
-    if (stale()) return;
-    emitLine({
-      id: (lineId += 1),
-      ar: text,
-      fr: live.fr,
-      en: live.en,
-      origin: 'live-fallback',
-      degraded: live.degraded,
-      score: Number(result.score.toFixed(2)),
-    });
-    return;
+    score = Number(result.score.toFixed(2));
   }
 
   // 3. Live
@@ -275,8 +309,10 @@ async function handleUtterance(text, generation) {
     ar: text,
     fr: out.fr,
     en: out.en,
-    origin: 'live',
+    origin: score === undefined ? 'live' : 'live-fallback',
     degraded: out.degraded,
+    uncertain,
+    score,
   });
 }
 
@@ -287,10 +323,10 @@ async function handleUtterance(text, generation) {
  */
 let pipeline = Promise.resolve();
 
-function enqueue(text) {
+function enqueue(text, final = false) {
   const generation = session.generation;
   pipeline = pipeline
-    .then(() => (generation === session.generation ? handleUtterance(text, generation) : null))
+    .then(() => (generation === session.generation ? handleUtterance(text, generation, final) : null))
     .catch((e) => console.error('[pipeline]', e));
 }
 
@@ -361,35 +397,43 @@ function startSession(ws, opts = {}) {
   session.dialect = typeof opts.dialect === 'string' && opts.dialect ? opts.dialect : session.dialect;
   session.history = [];
   session.recentSource = [];
+  session.held = '';
+  session.quran = null;
+  clearTimeout(heldTimer);
   session.stats = { lines: 0, verses: 0, matched: 0, fallback: 0 };
   resetUtterance();
 
+  session.running = true;
   session.aligner = session.mode === 'script' ? new ScriptAligner(session.segments) : null;
 
+  const generation = session.generation;
   session.asr = createAsrSession({
     language: session.dialect,
     keyterms,
     scriptSegments: session.segments,
-    onTranscript,
+    // Results still arriving from a replaced session belong to nobody.
+    onTranscript: (t) => { if (generation === session.generation) onTranscript(t); },
     onStatus: (s) => {
+      if (generation !== session.generation || !session.running) return;
       toOperators({ type: 'engine', ...s });
       toDisplays({ type: 'connection', ok: s.state === 'listening' });
     },
   });
 
   setAudioOwner(ws);
-  session.running = true;
   toDisplays({ type: 'session', running: true });
   toOperators(status());
 }
 
+// Stopping ends the listening, not the sentence: words already heard are still
+// translated and shown. Only a new start discards what is left (generation).
 function stopSession() {
   if (session.asr) session.asr.close();
   session.asr = null;
   session.audioOwner = null;
-  session.generation += 1;
-  resetUtterance();
   session.running = false;
+  flushUtterance();
+  enqueue('', true);
   toDisplays({ type: 'session', running: false });
   toOperators(status());
 }
@@ -410,17 +454,33 @@ function requireOperator(req, res, next) {
 // The prepared khutbah may be unpublished, so reading it needs the password too.
 app.get('/api/script', requireOperator, (req, res) => res.json({ segments: session.segments }));
 
-app.get('/api/verses', (req, res) => res.json({ count: verseMatcher.size, verses }));
+app.get('/api/verses', (req, res) => res.json({ count: matcher.size }));
 
 /**
  * Scripture inside a script is resolved the same way it is live: matched
  * against the verse library, never sent to a translator and never taken
  * from what a client sends.
+ *
+ * A line can mix a quotation with ordinary words, so it may become several.
  */
+function splitLine(source) {
+  return matcher.analyse(source).pieces.map((p) => (p.type === 'verse' ? verseLine(p) : { source: p.text, fr: '', en: '', isVerse: false }));
+}
+
+function verseLine({ text, verses }) {
+  const refs = verses.map((v) => v.ref);
+  return {
+    source: text,
+    fr: verses.map((v) => v.fr).join(' '),
+    en: verses.map((v) => v.en).join(' '),
+    ref: refs.length > 1 ? `${refs[0]}-${refs[refs.length - 1].split(':')[1]}` : refs[0],
+    isVerse: true,
+  };
+}
+
 function resolveVerse(source) {
-  const verse = verseMatcher.match(source);
-  if (!verse) return null;
-  return { source, fr: verse.verse.fr, en: verse.verse.en, ref: verse.verse.ref, isVerse: true };
+  const { pieces } = matcher.analyse(source);
+  return pieces.length === 1 && pieces[0].type === 'verse' ? verseLine(pieces[0]) : null;
 }
 
 app.post('/api/script', requireOperator, async (req, res) => {
@@ -431,20 +491,18 @@ app.post('/api/script', requireOperator, async (req, res) => {
 
   try {
     const sources = segmentArabic(text);
-    const segments = [];
-    const needsTranslation = [];
-
-    for (const source of sources) {
-      const verse = resolveVerse(source);
-      if (verse) {
-        segments.push(verse);
-      } else {
-        segments.push({ source, fr: '', en: '', isVerse: false });
-        needsTranslation.push({ index: segments.length - 1, source });
-      }
-    }
+    const segments = sources.flatMap(splitLine);
+    const needsTranslation = segments
+      .map((s, index) => ({ index, source: s.source, isVerse: s.isVerse }))
+      .filter((s) => !s.isVerse);
 
     const translated = await translateMulti(needsTranslation.map((n) => n.source), 'ar');
+    // With a provider set up, untranslated lines mean it failed. Saving them
+    // would put Arabic in the French and English columns and call it done.
+    if (configuredProviders().length && translated.some((t) => t.degraded)) {
+      const { lastError } = translationState();
+      return res.status(502).json({ error: `Not translated, nothing was saved. ${lastError?.message || ''}. ${lastError?.hint || ''}` });
+    }
     needsTranslation.forEach((n, i) => {
       segments[n.index].fr = translated[i]?.fr || '';
       segments[n.index].en = translated[i]?.en || '';
@@ -499,7 +557,7 @@ app.put('/api/script/:index', requireOperator, async (req, res) => {
 
   if (seg.isVerse) {
     return res.status(409).json({
-      error: 'This line is a Qur\'anic quotation. Edit config/verses.json instead.',
+      error: 'This line is a Qur\'anic quotation, shown in its established translation. It can\'t be edited.',
     });
   }
 
@@ -515,7 +573,7 @@ app.get('/api/health', (req, res) =>
     ok: true,
     engine: asrEngineName(),
     translator: providerName(),
-    verses: verseMatcher.size,
+    verses: matcher.size,
     running: session.running,
     displays: displays.size,
   })
@@ -525,11 +583,16 @@ app.get('/api/health', (req, res) =>
  * WebSockets
  * ------------------------------------------------------------------ */
 
-const wss = new WebSocketServer({ noServer: true });
+const wss = new WebSocketServer({ noServer: true, maxPayload: 1024 * 1024 });
 const AUTH_TIMEOUT_MS = 5000;
 
 server.on('upgrade', (req, socket, head) => {
-  const { pathname } = new URL(req.url, `http://${req.headers.host}`);
+  // Without a listener, a connection reset during the handshake is thrown.
+  socket.on('error', () => socket.destroy());
+
+  // Both parts come from the caller. new URL() throws on a malformed one, and
+  // an exception here would take the whole server down.
+  const pathname = String(req.url).split('?')[0];
 
   if (pathname === '/ws/display') {
     wss.handleUpgrade(req, socket, head, (ws) => {
@@ -641,5 +704,5 @@ server.listen(PORT, () => {
   console.log(`\n  sermon-live  →  http://localhost:${PORT}`);
   console.log(`  display   /            (viewer picks French, English, or both)`);
   console.log(`  operator  /control.html`);
-  console.log(`  speech: ${asrEngineName()}   translation: ${providerName()}   verses: ${verseMatcher.size}\n`);
+  console.log(`  speech: ${asrEngineName()}   translation: ${providerName()}   verses: ${matcher.size}\n`);
 });

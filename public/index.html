@@ -25,12 +25,15 @@
     --signal: #7fa88b;
     --warn: #c98a3e;
     --scripture: #c7b285;
+    --panel: #1b1e24;
+    --edge: clamp(0.9rem, 3vw, 3.5rem);
+    --head: clamp(3rem, 9vh, 5.5rem);
     --scale: 1;
   }
 
   [data-theme="light"] {
     --ink: #f6f3ec; --parchment: #1a1c20; --recede: #948f84;
-    --rule: #d8d2c4; --signal: #4a7a56; --scripture: #8a6d33;
+    --rule: #d8d2c4; --signal: #4a7a56; --scripture: #8a6d33; --panel: #ece6d8;
   }
 
   * { box-sizing: border-box; }
@@ -43,63 +46,90 @@
     transition: background 400ms ease, color 400ms ease;
   }
 
-  /* Headers pinned at the top so nobody has to work out which side is which. */
-  #heads {
-    position: absolute; top: 0; left: 0; right: 0;
-    display: grid; gap: 0 clamp(1.5rem, 4vw, 4rem);
-    padding: calc(2.4vh + env(safe-area-inset-top)) clamp(1.25rem, 5vw, 6rem) 0;
-    font-family: "IBM Plex Sans", sans-serif;
-    font-size: clamp(0.62rem, 0.85vw, 0.78rem);
-    letter-spacing: 0.14em; text-transform: uppercase;
-    color: var(--recede);
+  /* Two panels, French left and English right, each with its own shade and a
+     large heading, so nobody has to work out which side is which. */
+  #panels, #heads { position: absolute; inset: 0; display: grid; grid-template-columns: 1fr 1fr; }
+  #panels div:last-child { background: var(--panel); border-left: 2px solid var(--rule); }
+  #heads { bottom: auto; z-index: 2; padding-top: env(safe-area-inset-top); }
+  #heads span {
+    height: var(--head); display: flex; align-items: center; padding: 0 var(--edge);
+    background: var(--ink); border-bottom: 2px solid var(--rule);
+    font-family: "IBM Plex Sans", sans-serif; font-weight: 500;
+    font-size: clamp(1rem, 2.1vw, 2.1rem); letter-spacing: 0.02em;
   }
-  #heads span:nth-child(2) { text-align: center; }
+  #heads span:last-child { background: var(--panel); border-left: 2px solid var(--rule); }
 
   /* Rows stack from the bottom. Each row holds one translation pair, so
      French and English stay locked together even when one wraps longer. */
-  #stage {
+  .stage {
     position: absolute; inset: 0;
     display: flex; flex-direction: column; justify-content: flex-end;
     gap: clamp(0.6rem, 2vh, 1.6rem);
-    padding: calc(8vh + env(safe-area-inset-top)) calc(clamp(1.25rem, 5vw, 6rem) + env(safe-area-inset-right))
-             calc(11vh + env(safe-area-inset-bottom)) calc(clamp(1.25rem, 5vw, 6rem) + env(safe-area-inset-left));
+    padding: calc(var(--head) + 1rem + env(safe-area-inset-top)) env(safe-area-inset-right)
+             calc(4.5rem + env(safe-area-inset-bottom)) env(safe-area-inset-left);
   }
 
   .row {
     display: grid;
-    gap: 0 clamp(1.5rem, 4vw, 4rem);
     align-items: start;
     animation: arrive 460ms cubic-bezier(0.16, 1, 0.3, 1) both;
   }
 
-  body[data-cols="2"] #heads,
-  body[data-cols="2"] .row { grid-template-columns: 1fr 1px 1fr; }
-
-  body[data-cols="1"] #heads { display: none; }
+  body[data-cols="2"] .row { grid-template-columns: 1fr 1fr; }
   body[data-cols="1"] .row { grid-template-columns: 1fr; }
-  body[data-cols="1"] .rule { display: none; }
+  body[data-cols="1"] #heads, body[data-cols="1"] #panels { display: none; }
 
-  .rule { background: var(--rule); align-self: stretch; }
+  /* The other two-language view: French across the top half, English across the
+     bottom half, each with its own stack of lines. */
+  body[data-cols="rows"] {
+    --head: clamp(2rem, 6vh, 3.6rem);
+    --foot: calc(3.4rem + env(safe-area-inset-bottom));
+    --half: calc((100% - var(--foot)) / 2);
+  }
+  body[data-cols="rows"] #panels { grid-template: 1fr 1fr / 1fr; bottom: var(--foot); }
+  body[data-cols="rows"] #panels div:last-child { border-left: 0; }
+  body[data-cols="rows"] #heads { display: block; bottom: 0; padding-top: 0; pointer-events: none; }
+  body[data-cols="rows"] #heads span { position: absolute; left: 0; right: 0; top: 0; font-size: clamp(0.95rem, 2.8vh, 1.8rem); }
+  body[data-cols="rows"] #heads span:last-child { top: var(--half); border-left: 0; border-top: 2px solid var(--rule); }
+  body[data-cols="rows"] .stage {
+    display: flex; overflow: hidden; bottom: auto; height: var(--half);
+    gap: clamp(0.4rem, 1.2vh, 1rem);
+    padding-top: calc(var(--head) + 0.5rem); padding-bottom: clamp(0.5rem, 1.8vh, 1.4rem);
+  }
+  body[data-cols="rows"] #stage2 { top: var(--half); }
+  body[data-cols="rows"] .row { flex: none; }
+  body[data-cols="rows"] #stage .en, body[data-cols="rows"] #stage2 .fr { display: none; }
+  body:not([data-cols="rows"]) #stage2 { display: none; }
+  /* The waiting message sits mid-screen, where the English heading is. */
+  body[data-cols="rows"] #idle { z-index: 2; }
+  body[data-cols="1"] #views { display: none; }
 
   .cell {
-    font-size: calc(clamp(1.1rem, 2.3vw, 2.5rem) * var(--scale));
+    font-size: calc(clamp(1.1rem, 2.3vw, 2.5rem) * var(--scale) * var(--fit, 1));
     line-height: 1.26; letter-spacing: -0.011em;
-    text-wrap: balance; min-width: 0;
+    text-wrap: pretty; min-width: 0; overflow-wrap: break-word;
+    margin: 0 var(--edge);
   }
 
-  body[data-cols="1"] .cell { font-size: calc(clamp(1.4rem, 3.6vw, 3.6rem) * var(--scale)); }
+  body[data-cols="1"] .cell { font-size: calc(clamp(1.4rem, 3.6vw, 3.6rem) * var(--scale) * var(--fit, 1)); }
 
-  .row[data-age="1"] { opacity: 0.45; }
-  .row[data-age="2"] { opacity: 0.19; }
-  .row[data-age="3"] { opacity: 0.07; }
+  .row[data-age="1"] { opacity: 0.65; }
+  .row[data-age="2"] { opacity: 0.42; }
+  .row[data-age="3"] { opacity: 0.25; }
 
-  .row[data-age="1"] .cell { font-size: calc(clamp(0.95rem, 1.85vw, 2rem) * var(--scale)); }
-  .row[data-age="2"] .cell { font-size: calc(clamp(0.85rem, 1.5vw, 1.65rem) * var(--scale)); }
-  .row[data-age="3"] .cell { font-size: calc(clamp(0.8rem, 1.35vw, 1.5rem) * var(--scale)); }
+  .row[data-age="1"] .cell { font-size: calc(clamp(0.95rem, 1.85vw, 2rem) * var(--scale) * var(--fit, 1)); }
+  .row[data-age="2"] .cell { font-size: calc(clamp(0.85rem, 1.5vw, 1.65rem) * var(--scale) * var(--fit, 1)); }
+  .row[data-age="3"] .cell { font-size: calc(clamp(0.8rem, 1.35vw, 1.5rem) * var(--scale) * var(--fit, 1)); }
 
-  body[data-cols="1"] .row[data-age="1"] .cell { font-size: calc(clamp(1.1rem, 2.6vw, 2.6rem) * var(--scale)); }
-  body[data-cols="1"] .row[data-age="2"] .cell { font-size: calc(clamp(0.95rem, 2.1vw, 2.1rem) * var(--scale)); }
-  body[data-cols="1"] .row[data-age="3"] .cell { font-size: calc(clamp(0.9rem, 1.9vw, 1.8rem) * var(--scale)); }
+  body[data-cols="1"] .row[data-age="1"] .cell { font-size: calc(clamp(1.1rem, 2.6vw, 2.6rem) * var(--scale) * var(--fit, 1)); }
+  body[data-cols="1"] .row[data-age="2"] .cell { font-size: calc(clamp(0.95rem, 2.1vw, 2.1rem) * var(--scale) * var(--fit, 1)); }
+  body[data-cols="1"] .row[data-age="3"] .cell { font-size: calc(clamp(0.9rem, 1.9vw, 1.8rem) * var(--scale) * var(--fit, 1)); }
+
+  /* Half the height, twice the width: size by whichever runs out first. */
+  body[data-cols="rows"] .cell { font-size: calc(clamp(1.05rem, min(3vw, 5vh), 3.2rem) * var(--scale) * var(--fit, 1)); }
+  body[data-cols="rows"] .row[data-age="1"] .cell { font-size: calc(clamp(0.95rem, min(2.3vw, 3.8vh), 2.4rem) * var(--scale) * var(--fit, 1)); }
+  body[data-cols="rows"] .row[data-age="2"] .cell { font-size: calc(clamp(0.85rem, min(1.9vw, 3.2vh), 2rem) * var(--scale) * var(--fit, 1)); }
+  body[data-cols="rows"] .row[data-age="3"] { display: none; }
 
   /* Scripture reads as scripture at a glance — italic, warm, ruled. */
   .row.verse .cell {
@@ -120,7 +150,7 @@
   @media (prefers-reduced-motion: reduce) { .row { animation: none; } }
 
   #idle {
-    position: absolute; inset: 0;
+    position: absolute; inset: 0; background: var(--ink);
     display: grid; place-content: center; text-align: center;
     gap: 0.8rem; padding: 2rem; transition: opacity 500ms ease;
   }
@@ -132,7 +162,7 @@
     position: absolute; left: 0; right: 0; bottom: 0;
     display: flex; align-items: center; gap: 0.55rem;
     padding: 0.85rem clamp(1.25rem, 5vw, 6rem) calc(0.85rem + env(safe-area-inset-bottom));
-    border-top: 0.5px solid var(--rule);
+    border-top: 0.5px solid var(--rule); background: var(--ink); z-index: 3;
     font-family: "IBM Plex Sans", sans-serif; font-size: 0.75rem;
     color: var(--recede); letter-spacing: 0.03em;
     transition: opacity 700ms ease;
@@ -156,14 +186,12 @@
   button:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
   .group { display: flex; gap: 0.3rem; }
 
-  /* Two columns of small text across a phone is unreadable — collapse to
-     one and let the viewer pick their language instead. */
   /* Install hint. Sits above the bar, out of the way, dismissible, and
      never shown once the app is running from the home screen. */
   #install {
     position: absolute;
     left: 50%; transform: translateX(-50%);
-    top: calc(1rem + env(safe-area-inset-top));
+    bottom: calc(4.5rem + env(safe-area-inset-bottom));
     z-index: 5;
     display: none;
     align-items: center; gap: 0.7rem;
@@ -174,25 +202,31 @@
     font-family: "IBM Plex Sans", sans-serif; font-size: 0.78rem;
     color: var(--recede);
   }
-  #install.show { display: flex; }
+  /* Never over the two-language screen: that's the projector. */
+  body[data-cols="1"] #install.show { display: flex; }
   #install strong { color: var(--parchment); font-weight: 500; }
   #install button { padding: 0.2rem 0.6rem; font-size: 0.72rem; }
   #install .close { border: none; font-size: 1rem; line-height: 1; padding: 0 0.2rem; }
 
+  /* Narrow screens start in one language (see prefs). If someone picks Both,
+     they get both, in the view they choose. */
   @media (max-width: 760px) {
-    #stage { padding: 3vh 1.1rem calc(9vh + env(safe-area-inset-bottom)); }
-    #heads { display: none !important; }
-    body[data-cols="2"] .row { grid-template-columns: 1fr; }
-    body[data-cols="2"] .rule, body[data-cols="2"] .cell.en { display: none; }
+    #bar { flex-wrap: wrap; padding-inline: 0.9rem; }
+    #bar .spacer { display: none; }
+    #state { margin-right: auto; }
+    body[data-cols="rows"] { --foot: calc(6rem + env(safe-area-inset-bottom)); }
     .row[data-age="3"] { display: none; }
+    body[data-cols="2"] .cell { font-size: calc(1.05rem * var(--scale) * var(--fit, 1)); }
   }
 </style>
 </head>
 <body data-cols="2">
 
-<div id="heads"><span>Français</span><span></span><span>English</span></div>
+<div id="panels" aria-hidden="true"><div></div><div></div></div>
+<div id="heads"><span lang="fr">Français</span><span lang="en">English</span></div>
 
-<div id="stage" aria-live="polite"></div>
+<div id="stage" class="stage" aria-live="polite"></div>
+<div id="stage2" class="stage" aria-live="polite"></div>
 
 <div id="idle">
   <h1>Live translation</h1>
@@ -214,6 +248,10 @@
     <button data-lang="fr">Français</button>
     <button data-lang="en">English</button>
   </span>
+  <span class="group" id="views" role="group" aria-label="View">
+    <button data-view="cols">2 columns</button>
+    <button data-view="rows">2 rows</button>
+  </span>
   <span class="group">
     <button id="smaller" aria-label="Smaller text">A−</button>
     <button id="bigger" aria-label="Larger text">A+</button>
@@ -224,25 +262,27 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const stage = $('stage');
+  // Every line goes into both. The second is only shown in the two-row view.
+  const stages = [$('stage'), $('stage2')];
   const MAX = 4;
   const params = new URLSearchParams(location.search);
 
   const prefs = {
-    // Two columns is now the default. A phone can switch to one language.
-    lang: params.get('lang') || localStorage.getItem('sl-lang') || 'both',
+    // Two columns on a computer or projector. A phone starts in one language.
+    lang: params.get('lang') || localStorage.getItem('sl-lang') || (innerWidth > 760 ? 'both' : 'fr'),
+    view: (params.get('view') || localStorage.getItem('sl-view')) === 'rows' ? 'rows' : 'cols',
     scale: Number(localStorage.getItem('sl-scale')) || 1,
     theme: localStorage.getItem('sl-theme') || 'dark',
   };
 
   function applyPrefs() {
-    document.body.dataset.cols = prefs.lang === 'both' ? '2' : '1';
+    document.body.dataset.cols = prefs.lang !== 'both' ? '1' : prefs.view === 'rows' ? 'rows' : '2';
     document.documentElement.style.setProperty('--scale', prefs.scale);
     document.documentElement.dataset.theme = prefs.theme;
     $('theme').textContent = prefs.theme === 'dark' ? 'Light' : 'Dark';
 
     // In single-language mode, hide the column the viewer didn't pick.
-    stage.querySelectorAll('.cell').forEach((c) => {
+    document.querySelectorAll('.cell').forEach((c) => {
       c.hidden = prefs.lang !== 'both' && !c.classList.contains(prefs.lang);
     });
 
@@ -250,13 +290,21 @@
       b.setAttribute('aria-pressed', b.dataset.lang === prefs.lang)
     );
 
+    document.querySelectorAll('[data-view]').forEach((b) =>
+      b.setAttribute('aria-pressed', b.dataset.view === prefs.view)
+    );
+
     localStorage.setItem('sl-lang', prefs.lang);
+    localStorage.setItem('sl-view', prefs.view);
     localStorage.setItem('sl-scale', prefs.scale);
     localStorage.setItem('sl-theme', prefs.theme);
   }
 
   document.querySelectorAll('[data-lang]').forEach((b) => {
     b.onclick = () => { prefs.lang = b.dataset.lang; applyPrefs(); };
+  });
+  document.querySelectorAll('[data-view]').forEach((b) => {
+    b.onclick = () => { prefs.view = b.dataset.view; applyPrefs(); };
   });
   $('bigger').onclick = () => { prefs.scale = Math.min(2, prefs.scale + 0.12); applyPrefs(); };
   $('smaller').onclick = () => { prefs.scale = Math.max(0.5, prefs.scale - 0.12); applyPrefs(); };
@@ -280,6 +328,9 @@
     el.lang = lang;
     el.dir = 'auto';
     el.textContent = text || '';
+    // A long verse has to fit on the screen with the lines around it.
+    const n = el.textContent.length;
+    if (n > 220) el.style.setProperty('--fit', Math.max(0.45, Math.sqrt(220 / n)).toFixed(2));
     if (ref) {
       const r = document.createElement('span');
       r.className = 'ref';
@@ -296,23 +347,21 @@
     const row = document.createElement('div');
     row.className = 'row' + (line.origin === 'verse' ? ' verse' : line.origin === 'manual' ? ' manual' : '');
 
-    const rule = document.createElement('div');
-    rule.className = 'rule';
-
-    row.append(cell(line.fr, 'fr', line.ref), rule, cell(line.en, 'en', line.ref));
-    stage.appendChild(row);
+    row.append(cell(line.fr, 'fr', line.ref), cell(line.en, 'en', line.ref));
+    stages[0].append(row);
+    stages[1].append(row.cloneNode(true));
 
     // Age the rows so older pairs recede together, never independently.
-    [...stage.children].reverse().forEach((el, i) => {
+    stages.forEach((stage) => [...stage.children].reverse().forEach((el, i) => {
       if (i >= MAX) el.remove();
       else el.dataset.age = i;
-    });
+    }));
 
     $('idle').classList.add('hidden');
   }
 
   function clearLines() {
-    stage.replaceChildren();
+    stages.forEach((stage) => stage.replaceChildren());
     $('idle').classList.remove('hidden');
   }
 
