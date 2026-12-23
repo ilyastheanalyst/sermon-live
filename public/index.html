@@ -61,7 +61,7 @@
 
   /* Rows stack from the bottom. Each row holds one translation pair, so
      French and English stay locked together even when one wraps longer. */
-  #stage {
+  .stage {
     position: absolute; inset: 0;
     display: flex; flex-direction: column; justify-content: flex-end;
     gap: clamp(0.6rem, 2vh, 1.6rem);
@@ -78,6 +78,31 @@
   body[data-cols="2"] .row { grid-template-columns: 1fr 1fr; }
   body[data-cols="1"] .row { grid-template-columns: 1fr; }
   body[data-cols="1"] #heads, body[data-cols="1"] #panels { display: none; }
+
+  /* The other two-language view: French across the top half, English across the
+     bottom half, each with its own stack of lines. */
+  body[data-cols="rows"] {
+    --head: clamp(2rem, 6vh, 3.6rem);
+    --foot: calc(3.4rem + env(safe-area-inset-bottom));
+    --half: calc((100% - var(--foot)) / 2);
+  }
+  body[data-cols="rows"] #panels { grid-template: 1fr 1fr / 1fr; bottom: var(--foot); }
+  body[data-cols="rows"] #panels div:last-child { border-left: 0; }
+  body[data-cols="rows"] #heads { display: block; bottom: 0; padding-top: 0; pointer-events: none; }
+  body[data-cols="rows"] #heads span { position: absolute; left: 0; right: 0; top: 0; font-size: clamp(0.95rem, 2.8vh, 1.8rem); }
+  body[data-cols="rows"] #heads span:last-child { top: var(--half); border-left: 0; border-top: 2px solid var(--rule); }
+  body[data-cols="rows"] .stage {
+    display: flex; overflow: hidden; bottom: auto; height: var(--half);
+    gap: clamp(0.4rem, 1.2vh, 1rem);
+    padding-top: calc(var(--head) + 0.5rem); padding-bottom: clamp(0.5rem, 1.8vh, 1.4rem);
+  }
+  body[data-cols="rows"] #stage2 { top: var(--half); }
+  body[data-cols="rows"] .row { flex: none; }
+  body[data-cols="rows"] #stage .en, body[data-cols="rows"] #stage2 .fr { display: none; }
+  body:not([data-cols="rows"]) #stage2 { display: none; }
+  /* The waiting message sits mid-screen, where the English heading is. */
+  body[data-cols="rows"] #idle { z-index: 2; }
+  body[data-cols="1"] #views { display: none; }
 
   .cell {
     font-size: calc(clamp(1.1rem, 2.3vw, 2.5rem) * var(--scale) * var(--fit, 1));
@@ -99,6 +124,12 @@
   body[data-cols="1"] .row[data-age="1"] .cell { font-size: calc(clamp(1.1rem, 2.6vw, 2.6rem) * var(--scale) * var(--fit, 1)); }
   body[data-cols="1"] .row[data-age="2"] .cell { font-size: calc(clamp(0.95rem, 2.1vw, 2.1rem) * var(--scale) * var(--fit, 1)); }
   body[data-cols="1"] .row[data-age="3"] .cell { font-size: calc(clamp(0.9rem, 1.9vw, 1.8rem) * var(--scale) * var(--fit, 1)); }
+
+  /* Half the height, twice the width: size by whichever runs out first. */
+  body[data-cols="rows"] .cell { font-size: calc(clamp(1.05rem, min(3vw, 5vh), 3.2rem) * var(--scale) * var(--fit, 1)); }
+  body[data-cols="rows"] .row[data-age="1"] .cell { font-size: calc(clamp(0.95rem, min(2.3vw, 3.8vh), 2.4rem) * var(--scale) * var(--fit, 1)); }
+  body[data-cols="rows"] .row[data-age="2"] .cell { font-size: calc(clamp(0.85rem, min(1.9vw, 3.2vh), 2rem) * var(--scale) * var(--fit, 1)); }
+  body[data-cols="rows"] .row[data-age="3"] { display: none; }
 
   /* Scripture reads as scripture at a glance — italic, warm, ruled. */
   .row.verse .cell {
@@ -178,8 +209,12 @@
   #install .close { border: none; font-size: 1rem; line-height: 1; padding: 0 0.2rem; }
 
   /* Narrow screens start in one language (see prefs). If someone picks Both,
-     they get both, side by side. */
+     they get both, in the view they choose. */
   @media (max-width: 760px) {
+    #bar { flex-wrap: wrap; padding-inline: 0.9rem; }
+    #bar .spacer { display: none; }
+    #state { margin-right: auto; }
+    body[data-cols="rows"] { --foot: calc(6rem + env(safe-area-inset-bottom)); }
     .row[data-age="3"] { display: none; }
     body[data-cols="2"] .cell { font-size: calc(1.05rem * var(--scale) * var(--fit, 1)); }
   }
@@ -190,7 +225,8 @@
 <div id="panels" aria-hidden="true"><div></div><div></div></div>
 <div id="heads"><span lang="fr">Français</span><span lang="en">English</span></div>
 
-<div id="stage" aria-live="polite"></div>
+<div id="stage" class="stage" aria-live="polite"></div>
+<div id="stage2" class="stage" aria-live="polite"></div>
 
 <div id="idle">
   <h1>Live translation</h1>
@@ -212,6 +248,10 @@
     <button data-lang="fr">Français</button>
     <button data-lang="en">English</button>
   </span>
+  <span class="group" id="views" role="group" aria-label="View">
+    <button data-view="cols">2 columns</button>
+    <button data-view="rows">2 rows</button>
+  </span>
   <span class="group">
     <button id="smaller" aria-label="Smaller text">A−</button>
     <button id="bigger" aria-label="Larger text">A+</button>
@@ -222,25 +262,27 @@
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
-  const stage = $('stage');
+  // Every line goes into both. The second is only shown in the two-row view.
+  const stages = [$('stage'), $('stage2')];
   const MAX = 4;
   const params = new URLSearchParams(location.search);
 
   const prefs = {
     // Two columns on a computer or projector. A phone starts in one language.
     lang: params.get('lang') || localStorage.getItem('sl-lang') || (innerWidth > 760 ? 'both' : 'fr'),
+    view: (params.get('view') || localStorage.getItem('sl-view')) === 'rows' ? 'rows' : 'cols',
     scale: Number(localStorage.getItem('sl-scale')) || 1,
     theme: localStorage.getItem('sl-theme') || 'dark',
   };
 
   function applyPrefs() {
-    document.body.dataset.cols = prefs.lang === 'both' ? '2' : '1';
+    document.body.dataset.cols = prefs.lang !== 'both' ? '1' : prefs.view === 'rows' ? 'rows' : '2';
     document.documentElement.style.setProperty('--scale', prefs.scale);
     document.documentElement.dataset.theme = prefs.theme;
     $('theme').textContent = prefs.theme === 'dark' ? 'Light' : 'Dark';
 
     // In single-language mode, hide the column the viewer didn't pick.
-    stage.querySelectorAll('.cell').forEach((c) => {
+    document.querySelectorAll('.cell').forEach((c) => {
       c.hidden = prefs.lang !== 'both' && !c.classList.contains(prefs.lang);
     });
 
@@ -248,13 +290,21 @@
       b.setAttribute('aria-pressed', b.dataset.lang === prefs.lang)
     );
 
+    document.querySelectorAll('[data-view]').forEach((b) =>
+      b.setAttribute('aria-pressed', b.dataset.view === prefs.view)
+    );
+
     localStorage.setItem('sl-lang', prefs.lang);
+    localStorage.setItem('sl-view', prefs.view);
     localStorage.setItem('sl-scale', prefs.scale);
     localStorage.setItem('sl-theme', prefs.theme);
   }
 
   document.querySelectorAll('[data-lang]').forEach((b) => {
     b.onclick = () => { prefs.lang = b.dataset.lang; applyPrefs(); };
+  });
+  document.querySelectorAll('[data-view]').forEach((b) => {
+    b.onclick = () => { prefs.view = b.dataset.view; applyPrefs(); };
   });
   $('bigger').onclick = () => { prefs.scale = Math.min(2, prefs.scale + 0.12); applyPrefs(); };
   $('smaller').onclick = () => { prefs.scale = Math.max(0.5, prefs.scale - 0.12); applyPrefs(); };
@@ -298,19 +348,20 @@
     row.className = 'row' + (line.origin === 'verse' ? ' verse' : line.origin === 'manual' ? ' manual' : '');
 
     row.append(cell(line.fr, 'fr', line.ref), cell(line.en, 'en', line.ref));
-    stage.appendChild(row);
+    stages[0].append(row);
+    stages[1].append(row.cloneNode(true));
 
     // Age the rows so older pairs recede together, never independently.
-    [...stage.children].reverse().forEach((el, i) => {
+    stages.forEach((stage) => [...stage.children].reverse().forEach((el, i) => {
       if (i >= MAX) el.remove();
       else el.dataset.age = i;
-    });
+    }));
 
     $('idle').classList.add('hidden');
   }
 
   function clearLines() {
-    stage.replaceChildren();
+    stages.forEach((stage) => stage.replaceChildren());
     $('idle').classList.remove('hidden');
   }
 

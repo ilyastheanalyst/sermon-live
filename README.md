@@ -117,7 +117,8 @@ and ten wrong guesses lock that address out for 15 minutes.
 2. Open the console, select that input, and watch the level meter while someone
    speaks. If it isn't moving, nothing downstream matters.
 3. Choose the mode and press **Start**.
-4. Put `/?lang=both` on the projector. Share the plain address for phones —
+4. Put `/?lang=both` on the projector: two columns, or two rows with the
+   button at the bottom (or `/?lang=both&view=rows`). Share the plain address for phones —
    each person picks French or English and their own text size, remembered on
    their device.
 
