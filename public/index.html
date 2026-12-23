@@ -82,24 +82,24 @@
   .rule { background: var(--rule); align-self: stretch; }
 
   .cell {
-    font-size: calc(clamp(1.1rem, 2.3vw, 2.5rem) * var(--scale));
+    font-size: calc(clamp(1.1rem, 2.3vw, 2.5rem) * var(--scale) * var(--fit, 1));
     line-height: 1.26; letter-spacing: -0.011em;
     text-wrap: balance; min-width: 0;
   }
 
-  body[data-cols="1"] .cell { font-size: calc(clamp(1.4rem, 3.6vw, 3.6rem) * var(--scale)); }
+  body[data-cols="1"] .cell { font-size: calc(clamp(1.4rem, 3.6vw, 3.6rem) * var(--scale) * var(--fit, 1)); }
 
   .row[data-age="1"] { opacity: 0.45; }
   .row[data-age="2"] { opacity: 0.19; }
   .row[data-age="3"] { opacity: 0.07; }
 
-  .row[data-age="1"] .cell { font-size: calc(clamp(0.95rem, 1.85vw, 2rem) * var(--scale)); }
-  .row[data-age="2"] .cell { font-size: calc(clamp(0.85rem, 1.5vw, 1.65rem) * var(--scale)); }
-  .row[data-age="3"] .cell { font-size: calc(clamp(0.8rem, 1.35vw, 1.5rem) * var(--scale)); }
+  .row[data-age="1"] .cell { font-size: calc(clamp(0.95rem, 1.85vw, 2rem) * var(--scale) * var(--fit, 1)); }
+  .row[data-age="2"] .cell { font-size: calc(clamp(0.85rem, 1.5vw, 1.65rem) * var(--scale) * var(--fit, 1)); }
+  .row[data-age="3"] .cell { font-size: calc(clamp(0.8rem, 1.35vw, 1.5rem) * var(--scale) * var(--fit, 1)); }
 
-  body[data-cols="1"] .row[data-age="1"] .cell { font-size: calc(clamp(1.1rem, 2.6vw, 2.6rem) * var(--scale)); }
-  body[data-cols="1"] .row[data-age="2"] .cell { font-size: calc(clamp(0.95rem, 2.1vw, 2.1rem) * var(--scale)); }
-  body[data-cols="1"] .row[data-age="3"] .cell { font-size: calc(clamp(0.9rem, 1.9vw, 1.8rem) * var(--scale)); }
+  body[data-cols="1"] .row[data-age="1"] .cell { font-size: calc(clamp(1.1rem, 2.6vw, 2.6rem) * var(--scale) * var(--fit, 1)); }
+  body[data-cols="1"] .row[data-age="2"] .cell { font-size: calc(clamp(0.95rem, 2.1vw, 2.1rem) * var(--scale) * var(--fit, 1)); }
+  body[data-cols="1"] .row[data-age="3"] .cell { font-size: calc(clamp(0.9rem, 1.9vw, 1.8rem) * var(--scale) * var(--fit, 1)); }
 
   /* Scripture reads as scripture at a glance — italic, warm, ruled. */
   .row.verse .cell {
@@ -280,6 +280,9 @@
     el.lang = lang;
     el.dir = 'auto';
     el.textContent = text || '';
+    // A long verse has to fit on the screen with the lines around it.
+    const n = el.textContent.length;
+    if (n > 220) el.style.setProperty('--fit', Math.max(0.45, Math.sqrt(220 / n)).toFixed(2));
     if (ref) {
       const r = document.createElement('span');
       r.className = 'ref';

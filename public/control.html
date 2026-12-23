@@ -365,7 +365,8 @@
       : line.origin === 'script' ? `script line · ${line.score}`
       : line.origin === 'live-fallback' ? `off script · best ${line.score}`
       : line.origin === 'manual' ? 'manual'
-      : line.degraded ? 'live · translation degraded' : 'live';
+      : line.degraded ? 'live · translation degraded'
+      : line.uncertain ? "live · may be Qur'an, fits several verses" : 'live';
 
     const el = document.createElement('div');
     el.className = `entry ${kind}`;
@@ -420,8 +421,36 @@
     registerProcessor('pcm-sender', PcmSender);
   `;
 
+  const TAB = 'browser-tab';
+
+  function addTabOption() {
+    if (!navigator.mediaDevices.getDisplayMedia) return;
+    const opt = document.createElement('option');
+    opt.value = TAB;
+    opt.textContent = 'Sound from a browser tab (for testing with a video)';
+    $('mic').appendChild(opt);
+  }
+
+  // Chrome only shares sound with a tab, and only if its audio switch is on.
+  async function openTab() {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true,
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+    });
+    if (!stream.getAudioTracks().length) {
+      stream.getTracks().forEach((t) => t.stop());
+      throw new Error('no sound was shared. Choose a Chrome tab and turn on "Also share tab audio".');
+    }
+    stream.getAudioTracks()[0].onended = () => { stopAudio(); $('meter-note').textContent = 'Tab sharing ended.'; };
+    return stream;
+  }
+
   async function listMics() {
-    try { await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    // Offered straight away: it needs no microphone permission.
+    $('mic').replaceChildren();
+    addTabOption();
+    // Asking once reveals the input names. Let go of the microphone right away.
+    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach((t) => t.stop()); }
     catch { $('meter-note').textContent = 'Microphone access was blocked. Allow it and reload.'; return; }
 
     const devices = await navigator.mediaDevices.enumerateDevices();
@@ -433,13 +462,14 @@
       opt.textContent = d.label || `Input ${i + 1}`;
       select.appendChild(opt);
     });
+    addTabOption();
   }
 
   async function startAudio() {
     stopAudio();
     deviceId = $('mic').value;
 
-    const stream = await navigator.mediaDevices.getUserMedia({
+    const stream = deviceId === TAB ? await openTab() : await navigator.mediaDevices.getUserMedia({
       audio: {
         deviceId: deviceId ? { exact: deviceId } : undefined,
         // A mixer feed is already clean. Browser cleanup fights it and

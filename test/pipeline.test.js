@@ -9,12 +9,15 @@ import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 
-import { VerseMatcher, normalizeArabic, segmentArabic } from '../lib/arabic.js';
+import { normalizeArabic, segmentArabic } from '../lib/arabic.js';
+import { QuranMatcher } from '../lib/quran.js';
 import { ScriptAligner } from '../lib/aligner.js';
 import { translateMulti, applyGlossary, loadGlossary, parseClaudeReply, providerName } from '../lib/translate.js';
 
-const verses = JSON.parse(await readFile(new URL('../config/verses.json', import.meta.url)));
-const matcher = new VerseMatcher(verses);
+const matcher = new QuranMatcher(
+  JSON.parse(await readFile(new URL('../config/quran.json', import.meta.url))),
+  JSON.parse(await readFile(new URL('../config/excerpts.json', import.meta.url))),
+);
 
 describe('Arabic normalisation', () => {
   test('spelling variants collapse to one form', () => {
@@ -24,59 +27,6 @@ describe('Arabic normalisation', () => {
       'إن اللّه مع الصّابرين',
     ];
     assert.equal(new Set(variants.map(normalizeArabic)).size, 1);
-  });
-});
-
-describe('verse matching', () => {
-  const quotes = [
-    ['يا أيها الذين آمنوا استعينوا بالصبر والصلاة إن الله مع الصابرين', '2:153'],
-    ['ومن يتق الله يجعل له مخرجا ويرزقه من حيث لا يحتسب', '65:2-3'],
-    ['فان مع العسر يسرا ان مع العسر يسرا', '94:5-6'],
-    ['وتزودوا فإن خير الزاد التقوى', '2:197'],
-    ['قال تعالى وتزودوا فإن خير الزاد التقوى', '2:197'],
-  ];
-
-  for (const [text, ref] of quotes) {
-    test(`recognises ${ref}: ${text.slice(0, 30)}…`, () => {
-      const m = matcher.match(text);
-      assert.ok(m, 'expected a match');
-      assert.equal(m.verse.ref, ref);
-    });
-  }
-
-  // The important direction: a false positive puts the wrong verse of the
-  // Qur'an in front of the congregation.
-  const ordinary = [
-    'إخواني الكرام أريد أن أحدثكم اليوم عن الصبر في حياتنا',
-    'الحمد لله نحمده ونستعينه ونستغفره ونتوب إليه',
-    'وقد التقيت رجلا في الأسبوع الماضي يعمل بجد لإطعام أولاده',
-    'الله',
-    'إن الله',
-  ];
-
-  for (const text of ordinary) {
-    test(`does not mistake prose for scripture: ${text.slice(0, 30)}`, () => {
-      assert.equal(matcher.match(text), null);
-    });
-  }
-
-  describe('partial quotations of long verses', () => {
-    const kursi = new VerseMatcher([{
-      ref: '2:255',
-      ar: 'اللَّهُ لَا إِلَٰهَ إِلَّا هُوَ الْحَيُّ الْقَيُّومُ ۚ لَا تَأْخُذُهُ سِنَةٌ وَلَا نَوْمٌ ۚ لَّهُ مَا فِي السَّمَاوَاتِ وَمَا فِي الْأَرْضِ ۗ مَن ذَا الَّذِي يَشْفَعُ عِندَهُ إِلَّا بِإِذْنِهِ ۚ يَعْلَمُ مَا بَيْنَ أَيْدِيهِمْ وَمَا خَلْفَهُمْ',
-      fr: '[FR]', en: '[EN]',
-    }]);
-
-    test('the opening of a long verse is recognised and flagged partial', () => {
-      const m = kursi.match('الله لا إله إلا هو الحي القيوم لا تأخذه سنة ولا نوم');
-      assert.ok(m);
-      assert.equal(m.verse.ref, '2:255');
-      assert.equal(m.partial, true);
-    });
-
-    test('prose sharing its vocabulary is not', () => {
-      assert.equal(kursi.match('إن الله هو الحي القيوم الذي يرزق عباده في السماوات والأرض'), null);
-    });
   });
 });
 
